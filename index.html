@@ -148,6 +148,15 @@
   }
   .add-slide-btn:hover{color:var(--text);border-color:#555;}
 
+  .format-hint{font-size:10.5px;color:var(--muted);}
+  .format-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+  .format-btn{flex:none;padding:5px 9px;font-size:12px;}
+  .format-swatches{display:flex;gap:4px;flex-wrap:wrap;align-items:center;}
+  .format-swatch{
+    width:18px;height:18px;border-radius:50%;border:1px solid var(--border);
+    cursor:pointer;padding:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,0.08);
+  }
+
   @media (max-width:860px){
     .app{flex-direction:column;height:auto;overflow:visible;}
     .panel{width:100%;min-width:0;border-right:none;border-bottom:1px solid var(--border);max-height:none;}
@@ -279,6 +288,16 @@
     { name: 'White', value: '#FFFFFF' },
     { name: 'Black', value: '#000000' }
   ];
+  const EMPHASIS_COLORS = [
+    { name: 'Red', value: '#E63946' },
+    { name: 'Orange', value: '#F3722C' },
+    { name: 'Yellow', value: '#F2C230' },
+    { name: 'Green', value: '#2BA84A' },
+    { name: 'Blue', value: '#3B82F6' },
+    { name: 'Purple', value: '#8B5CF6' },
+    { name: 'White', value: '#FFFFFF' },
+    { name: 'Black', value: '#000000' }
+  ];
   const CONTRAST_DEFAULT = {
     '#000000': '#FFFFFF',
     '#FFFFFF': '#000000',
@@ -381,26 +400,83 @@
     buildGallery();
   }
 
-  // ---------------- Canvas rendering ----------------
-  function wrapText(ctx, text, maxWidth) {
-    const paragraphs = String(text || '').split('\n');
-    const lines = [];
-    paragraphs.forEach(paragraph => {
-      if (paragraph.trim() === '') { lines.push(''); return; }
-      const words = paragraph.split(/\s+/).filter(Boolean);
-      let line = '';
-      words.forEach(word => {
-        const testLine = line ? line + ' ' + word : word;
-        if (ctx.measureText(testLine).width > maxWidth && line) {
-          lines.push(line);
-          line = word;
-        } else {
-          line = testLine;
-        }
-      });
-      if (line) lines.push(line);
+  // ---------------- Canvas rendering (rich text) ----------------
+  // Inline markup: **text** = bold + bigger. **#RRGGBB|text** = bold + bigger + custom colour.
+  function parseParagraphToRuns(paragraph) {
+    const runs = [];
+    const regex = /\*\*(?:#([0-9A-Fa-f]{6})\|)?([^*]+?)\*\*/g;
+    let lastIndex = 0, m;
+    while ((m = regex.exec(paragraph)) !== null) {
+      if (m.index > lastIndex) runs.push({ text: paragraph.slice(lastIndex, m.index), emph: false, color: null });
+      runs.push({ text: m[2], emph: true, color: m[1] ? ('#' + m[1]) : null });
+      lastIndex = m.index + m[0].length;
+    }
+    if (lastIndex < paragraph.length) runs.push({ text: paragraph.slice(lastIndex), emph: false, color: null });
+    if (runs.length === 0) runs.push({ text: '', emph: false, color: null });
+    return runs;
+  }
+
+  function wrapRichParagraph(ctx, runs, maxWidth, baseSize, family, weight, emphScale) {
+    const tokens = [];
+    runs.forEach(run => {
+      run.text.split(/(\s+)/).forEach(p => { if (p !== '') tokens.push({ text: p, emph: run.emph, color: run.color }); });
     });
+
+    const spaceFont = weight + ' ' + baseSize + 'px "' + family + '", Georgia, serif';
+    function styleFor(tok) {
+      const size = tok.emph ? Math.round(baseSize * emphScale) : baseSize;
+      const fw = tok.emph ? '700' : weight;
+      return { size, font: fw + ' ' + size + 'px "' + family + '", Georgia, serif' };
+    }
+
+    const lines = [];
+    let current = [];
+    let currentWidth = 0;
+
+    tokens.forEach(tok => {
+      if (/^\s+$/.test(tok.text)) {
+        ctx.font = spaceFont;
+        const w = ctx.measureText(tok.text).width;
+        if (current.length) { current.push({ text: tok.text, size: baseSize, width: w }); currentWidth += w; }
+        return;
+      }
+      const { size, font } = styleFor(tok);
+      ctx.font = font;
+      const w = ctx.measureText(tok.text).width;
+      if (currentWidth + w > maxWidth && current.length) {
+        while (current.length && /^\s+$/.test(current[current.length - 1].text)) current.pop();
+        lines.push(current);
+        current = [];
+        currentWidth = 0;
+      }
+      current.push({ text: tok.text, size, font, width: w, color: tok.color });
+      currentWidth += w;
+    });
+    if (current.length) {
+      while (current.length && /^\s+$/.test(current[current.length - 1].text)) current.pop();
+      lines.push(current);
+    }
+    if (lines.length === 0) lines.push([]);
     return lines;
+  }
+
+  function lineHeightFor(line, fallbackSize, ratio) {
+    const maxSize = line.reduce((m, w) => Math.max(m, w.size), fallbackSize);
+    return Math.round(maxSize * ratio);
+  }
+
+  function drawRichLine(ctx, line, baselineY, align, marginX, W, defaultColor) {
+    const totalWidth = line.reduce((s, w) => s + w.width, 0);
+    let x = align === 'center' ? (W / 2 - totalWidth / 2) : marginX;
+    ctx.textAlign = 'left';
+    line.forEach(w => {
+      if (w.font && !/^\s+$/.test(w.text)) {
+        ctx.font = w.font;
+        ctx.fillStyle = w.color || defaultColor;
+        ctx.fillText(w.text, x, baselineY);
+      }
+      x += w.width;
+    });
   }
 
   const pad2 = (n) => String(n).padStart(2, '0');
@@ -434,31 +510,35 @@
     const lineHeightRatio = isCover ? 1.25 : 1.4;
     const weight = isCover ? '600' : '400';
     const family = settings.font;
+    const EMPH_SCALE = 1.18;
 
-    let lines = [];
-    let lineHeight = 0;
+    const runsByParagraph = String(slide ? slide.text : '').split('\n').map(parseParagraphToRuns);
+
+    let richLines = [];
+    let totalTextHeight = 0;
     while (fontSize >= minFontSize) {
-      ctx.font = weight + ' ' + fontSize + 'px "' + family + '", Georgia, serif';
-      lines = wrapText(ctx, slide ? slide.text : '', maxWidth);
-      lineHeight = Math.round(fontSize * lineHeightRatio);
-      if (lines.length * lineHeight <= maxHeight) break;
+      richLines = [];
+      runsByParagraph.forEach(runs => {
+        wrapRichParagraph(ctx, runs, maxWidth, fontSize, family, weight, EMPH_SCALE).forEach(l => richLines.push(l));
+      });
+      totalTextHeight = richLines.reduce((sum, line) => sum + lineHeightFor(line, fontSize, lineHeightRatio), 0);
+      if (totalTextHeight <= maxHeight) break;
       fontSize -= 2;
     }
 
-    const totalTextHeight = lines.length * lineHeight;
-    const startY = textMarginTop + Math.max(0, (maxHeight - totalTextHeight) / 2) + fontSize * 0.85;
-
     const align = isCover ? 'center' : settings.align;
-    ctx.textAlign = align;
-    ctx.fillStyle = settings.textColor;
-    const x = align === 'center' ? W / 2 : marginX;
+    let yCursor = textMarginTop + Math.max(0, (maxHeight - totalTextHeight) / 2);
 
-    lines.forEach((line, i) => {
-      if (line !== '') ctx.fillText(line, x, startY + i * lineHeight);
+    richLines.forEach(line => {
+      const lh = lineHeightFor(line, fontSize, lineHeightRatio);
+      const maxSize = line.reduce((m, w) => Math.max(m, w.size), fontSize);
+      const baseline = yCursor + maxSize * 0.85;
+      drawRichLine(ctx, line, baseline, align, marginX, W, settings.textColor);
+      yCursor += lh;
     });
 
     if (isCover) {
-      const ruleY = startY + totalTextHeight - fontSize * 0.6 + 36;
+      const ruleY = yCursor + fontSize * 0.25 + 36;
       if (ruleY < H - marginBottom - 20) {
         ctx.strokeStyle = mutedColor(settings.textColor, 0.5);
         ctx.lineWidth = 2;
@@ -543,6 +623,37 @@
   function renderOne(i) {
     const canvases = document.querySelectorAll('#gallery .slide-card canvas');
     if (canvases[i]) fitAndRender(canvases[i], slides[i], i, slides.length);
+  }
+
+  // ---------------- Inline text formatting ----------------
+  function flashStatus(msg) {
+    const statusEl = $('statusMsg');
+    statusEl.textContent = msg;
+    setTimeout(() => { if (statusEl.textContent === msg) statusEl.textContent = ''; }, 2500);
+  }
+
+  function applyInlineFormat(slideIndex, textarea, colorHex) {
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    if (start === end) {
+      flashStatus('Select some text in the slide first.');
+      return;
+    }
+    const value = textarea.value;
+    const selected = value.slice(start, end);
+    const inner = selected.replace(/\*\*(?:#[0-9A-Fa-f]{6}\|)?/g, '').replace(/\*\*/g, '');
+    const replacement = colorHex === 'CLEAR'
+      ? inner
+      : ('**' + (colorHex ? (colorHex + '|') : '') + inner + '**');
+
+    const newValue = value.slice(0, start) + replacement + value.slice(end);
+    textarea.value = newValue;
+    slides[slideIndex].text = newValue;
+    renderOne(slideIndex);
+    saveDraftDebounced();
+
+    textarea.focus();
+    textarea.setSelectionRange(start, start + replacement.length);
   }
 
   // ---------------- Gallery / DOM ----------------
@@ -697,6 +808,46 @@
         });
         card.appendChild(textarea);
 
+        const formatHint = document.createElement('div');
+        formatHint.className = 'format-hint';
+        formatHint.textContent = 'Select text above, then tap a style:';
+        card.appendChild(formatHint);
+
+        const formatBar = document.createElement('div');
+        formatBar.className = 'format-toolbar';
+
+        const boldBtn = document.createElement('button');
+        boldBtn.type = 'button';
+        boldBtn.className = 'icon-btn format-btn';
+        boldBtn.textContent = 'Bold+Big';
+        boldBtn.title = 'Make selected text bold and bigger';
+        boldBtn.addEventListener('click', () => applyInlineFormat(i, textarea, null));
+        formatBar.appendChild(boldBtn);
+
+        const swatchWrap = document.createElement('div');
+        swatchWrap.className = 'format-swatches';
+        EMPHASIS_COLORS.forEach(c => {
+          const sw = document.createElement('button');
+          sw.type = 'button';
+          sw.className = 'format-swatch';
+          sw.style.background = c.value;
+          sw.title = 'Colour: ' + c.name;
+          sw.setAttribute('aria-label', c.name);
+          sw.addEventListener('click', () => applyInlineFormat(i, textarea, c.value));
+          swatchWrap.appendChild(sw);
+        });
+        formatBar.appendChild(swatchWrap);
+
+        const clearFormatBtn = document.createElement('button');
+        clearFormatBtn.type = 'button';
+        clearFormatBtn.className = 'icon-btn format-btn';
+        clearFormatBtn.textContent = '✕ style';
+        clearFormatBtn.title = 'Remove formatting from selected text';
+        clearFormatBtn.addEventListener('click', () => applyInlineFormat(i, textarea, 'CLEAR'));
+        formatBar.appendChild(clearFormatBtn);
+
+        card.appendChild(formatBar);
+
         const actions = document.createElement('div');
         actions.className = 'slide-actions';
 
@@ -770,7 +921,7 @@
         avatarDataUrl: settings.avatarDataUrl,
         slides: slides
       };
-      await window.storage.set('carousel-draft', JSON.stringify(draft), false);
+      localStorage.setItem('carousel-draft', JSON.stringify(draft));
     } catch (err) {
       console.error('Autosave failed', err);
     }
@@ -778,9 +929,9 @@
 
   async function loadDraft() {
     try {
-      const res = await window.storage.get('carousel-draft', false);
-      if (!res) return;
-      const draft = JSON.parse(res.value);
+      const raw = localStorage.getItem('carousel-draft');
+      if (!raw) return;
+      const draft = JSON.parse(raw);
       $('titleInput').value = draft.title || '';
       $('bodyInput').value = draft.body || '';
       settings.handle = draft.handle || '';
@@ -813,7 +964,7 @@
 
   async function clearDraft() {
     try {
-      await window.storage.delete('carousel-draft', false);
+      localStorage.removeItem('carousel-draft');
     } catch (err) {
       // nothing to clear
     }
