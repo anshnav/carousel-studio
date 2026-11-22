@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-title" content="Carousel">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Lora:wght@400;500;600;700&family=Playfair+Display:wght@400;600;700;900&family=Fraunces:wght@400;600;900&family=Newsreader:wght@400;500;600;700&family=Inter:wght@500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Lora:wght@400;500;600;700&family=Playfair+Display:wght@400;600;700;900&family=Fraunces:wght@400;600;900&family=Newsreader:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <style>
   :root{
@@ -200,12 +200,13 @@
         </select>
       </div>
       <div class="field">
-        <label for="fontSelect">Serif font</label>
+        <label for="fontSelect">Font</label>
         <select id="fontSelect">
-          <option value="Lora" selected>Lora</option>
-          <option value="Playfair Display">Playfair Display</option>
-          <option value="Fraunces">Fraunces</option>
-          <option value="Newsreader">Newsreader</option>
+          <option value="Lora" selected>Lora (serif)</option>
+          <option value="Playfair Display">Playfair Display (serif)</option>
+          <option value="Fraunces">Fraunces (serif)</option>
+          <option value="Newsreader">Newsreader (serif)</option>
+          <option value="Inter">Inter (sans-serif)</option>
         </select>
       </div>
     </div>
@@ -440,9 +441,17 @@
         if (current.length) { current.push({ text: tok.text, size: baseSize, width: w }); currentWidth += w; }
         return;
       }
-      const { size, font } = styleFor(tok);
+      let { size, font } = styleFor(tok);
       ctx.font = font;
-      const w = ctx.measureText(tok.text).width;
+      let w = ctx.measureText(tok.text).width;
+      if (w > maxWidth) {
+        // A single emphasized word wider than the slide itself: shrink it to fit,
+        // but never smaller than the surrounding paragraph text.
+        size = Math.max(baseSize, Math.round(size * (maxWidth / w)));
+        font = (tok.emph ? '700' : weight) + ' ' + size + 'px "' + family + '", Georgia, serif';
+        ctx.font = font;
+        w = ctx.measureText(tok.text).width;
+      }
       if (currentWidth + w > maxWidth && current.length) {
         while (current.length && /^\s+$/.test(current[current.length - 1].text)) current.pop();
         lines.push(current);
@@ -510,19 +519,19 @@
     const lineHeightRatio = isCover ? 1.25 : 1.4;
     const weight = isCover ? '600' : '400';
     const family = settings.font;
-    const EMPH_SCALE = 1.18;
+    const EMPH_SCALE = 4;
 
     const runsByParagraph = String(slide ? slide.text : '').split('\n').map(parseParagraphToRuns);
 
     let richLines = [];
     let totalTextHeight = 0;
-    while (fontSize >= minFontSize) {
+    while (true) {
       richLines = [];
       runsByParagraph.forEach(runs => {
         wrapRichParagraph(ctx, runs, maxWidth, fontSize, family, weight, EMPH_SCALE).forEach(l => richLines.push(l));
       });
       totalTextHeight = richLines.reduce((sum, line) => sum + lineHeightFor(line, fontSize, lineHeightRatio), 0);
-      if (totalTextHeight <= maxHeight) break;
+      if (totalTextHeight <= maxHeight || fontSize <= minFontSize) break;
       fontSize -= 2;
     }
 
